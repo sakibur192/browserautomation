@@ -2098,112 +2098,124 @@ app.post("/deposit", async (req, res) => {
 
 
 
-async function withdraw(withdrawCode) {
+//======================================================================
+// HYBRID WITHDRAW: code khoja -> Payout, button click chara
+// Kono shomossha hole error throw kore, tai /withdraw route ager motoi thake
+//======================================================================
 
-    const page = await getPageSafe();
-
-    console.log("\n==============================");
-    console.log("START WITHDRAW");
-    console.log("Code:", withdrawCode);
-    console.log("==============================");
-
-    try {
-
-        //------------------------------------------------
-        // Open Withdraw Modal
-        //------------------------------------------------
-await page.reload();
-    await page.waitForLoadState("domcontentloaded");
-        console.log("[1] Open Withdraw");
-
-        await page.getByTestId("withdraw-show-button").click();
-
-        //------------------------------------------------
-        // Withdrawal Code Input
-        //------------------------------------------------
-
-        console.log("[2] Waiting for code input");
-
-        const codeInput = page.locator("input#code");
-
-        await codeInput.waitFor({
-            state: "visible",
-            timeout: 30000
-        });
-
-        console.log("[3] Filling withdrawal code");
-
-        await codeInput.click();
-
-        await codeInput.press("Control+A");
-        await codeInput.press("Backspace");
-
-        await codeInput.fill(String(withdrawCode));
-
-        const typedCode = await codeInput.inputValue();
-
-        console.log("Typed Code =", typedCode);
-
-        if (typedCode !== String(withdrawCode)) {
-            throw new Error(
-                `Withdrawal code mismatch. Expected ${withdrawCode}, got ${typedCode}`
-            );
-        }
-
-        //------------------------------------------------
-        // Next
-        //------------------------------------------------
-
-        console.log("[4] Clicking Next");
-
-        const nextButton = page.getByTestId("withdraw-search-payout-submit");
-
-        await nextButton.waitFor({
-            state: "visible"
-        });
-
-        await nextButton.click();
-
-        //------------------------------------------------
-        // Wait for final Withdraw button
-        //------------------------------------------------
-
-        console.log("[5] Waiting for final Withdraw button");
-
-        const withdrawButton = page.getByTestId("withdraw-accept-payout");
-
-        await withdrawButton.waitFor({
-            state: "visible",
-            timeout: 30000
-        });
-
-        console.log("[6] Clicking Withdraw");
-
-        await Promise.all([
-            withdrawButton.click(),
-            page.waitForLoadState("networkidle").catch(() => {})
-        ]);
-
-        console.log("========== WITHDRAW SUCCESS ==========");
-
-        return {
-            success: true
-        };
-
-    } catch (err) {
-
-        console.log("========== WITHDRAW FAILED ==========");
-        console.log(err);
-
-        try {
-            await page.screenshot({
-                path: `withdraw-error-${Date.now()}.png`,
-                fullPage: true
-            });
-        } catch {}
-
-        throw err;
+// Response er bhitor jekhane-i thakuk, field ta khuje ane
+function hybridPick(obj, test, depth = 0) {
+    if (!obj || typeof obj !== "object" || depth > 4) return undefined;
+    for (const [k, v] of Object.entries(obj)) if (test(k, v)) return v;
+    for (const v of Object.values(obj)) {
+        const x = hybridPick(v, test, depth + 1);
+        if (x !== undefined) return x;
     }
+    return undefined;
+}
+
+// Shudhu code khoja. Ete taka jay na, tai abar try kora nirapod.
+async function hybridFindPayout(page, code) {
+    const url = HYBRID_API + "api/WebMobileCash/Deposit/FindPayoutByCode?Code=" + encodeURIComponent(code);
+    let reloaded = false, authTries = 0, netTries = 0;
+    if (!hybridHeaders.get(page)) { await hybridRefresh(page); reloaded = true; }
+
+    for (;;) {
+        let res, json = null;
+        try {
+            const headers = { ...hybridHeaders.get(page) };
+            delete headers["content-type"];
+            res = await page.context().request.get(url, { headers, timeout: 8000, maxRedirects: 0, maxRetries: 0 });
+            try { json = JSON.parse(await res.text()); } catch {}
+        } catch (err) {
+            const m = err.message.split("\n")[0];
+            console.log("[hybrid] FindPayout try " + (++netTries) + ": " + m);
+            if (netTries >= 3) throw new Error("NOT_SENT: site uttor dey ni - " + m);
+            continue;
+        }
+        if (res.status() === 401 || res.status() === 403) {
+            if (authTries++ < (reloaded ? 8 : 2)) { await hybridSleep(1000); continue; }
+            if (!reloaded) { await hybridRefresh(page); reloaded = true; authTries = 0; continue; }
+            if (await isShowingLoginForm().catch(() => false)) meState = "LOGIN";
+            throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + res.status() + ")");
+        }
+        if (!json) throw new Error("NOT_SENT: site bhul uttor diyeche (HTTP " + res.status() + ")");
+        return json;
+    }
+}
+
+async function withdraw(withdrawCode) {
+    const code = String(withdrawCode).trim();
+
+    // Ei code er ager fol ojana thakle abar pathabe na
+    const risk = await client.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE failure_reason LIKE 'UNKNOWN%' OR failure_reason LIKE 'MISMATCH%')::int AS unknown,
+          COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending
+        FROM transactions
+        WHERE type = 'withdraw' AND TRIM(withdraw_code) = $1
+          AND created_at > NOW() - INTERVAL '24 hours'
+    `, [code]);
+    if (risk.rows[0].unknown > 0 || risk.rows[0].pending > 1) {
+        throw new Error("NOT_SENT: ei withdraw code er ager fol ojana, history check korun");
+    }
+
+    console.log("[hybrid] WITHDRAW START", code);
+    const page = await getPageSafe();
+    hybridWatch(page);
+
+    const found = await hybridFindPayout(page, code);
+    if (found.Success !== true) throw new Error("NOT_SENT: " + (found.Message || "code pawa jay ni"));
+
+    const userId = hybridPick(found, (k, v) => /^userid$/i.test(k) && Number(v) > 0)
+        || hybridPick(found.User, (k, v) => /^id$/i.test(k) && Number(v) > 0);
+    const isText = v => typeof v === "string" && v.length > 10;
+    let userToken = hybridPick(found, (k, v) => /^(user)?token$/i.test(k) && isText(v));
+    if (!userToken && userId) userToken = (await hybridGetUser(userId)).token;
+    if (!userToken) {
+        // Shudhu field er nam log hoy, man na
+        console.log("[hybrid] FindPayout fields:", Object.keys(found).join(", "));
+        throw new Error("NOT_SENT: userToken pawa jay ni");
+    }
+
+    const t1 = Date.now();
+    let r;
+    try {
+        r = await hybridPost(page, "Deposit/Payout", { code, userToken }, HYBRID_DEPOSIT_TIMEOUT);
+    } catch (err) {
+        if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/.test(err.message)) {
+            throw new Error("NOT_SENT: site e connect hoyni");
+        }
+        // Fol ojana: code ta site e ekhono ache kina dekhe rakha
+        await hybridSleep(3000);
+        const again = await hybridFindPayout(page, code).catch(() => null);
+        const hint = !again ? "site uttor dicche na"
+            : again.Success === true ? "code ekhono site e ache, sombhoboto hoyni"
+            : "code ar site e nei, sombhoboto hoye geche";
+        console.error("[hybrid] WITHDRAW UNKNOWN", code, hint);
+        throw new Error("UNKNOWN: " + hint);
+    }
+
+    const d = r.json, op = d && d.Operation;
+    if (r.code === 401) throw new Error("NOT_SENT: login shesh (HTTP 401)");
+    if (d && d.Success === false) throw new Error("REFUSED: " + (d.Message || d.MessageId));
+    if (!d || d.Success !== true || !op) throw new Error("UNKNOWN: HTTP " + r.code);
+
+    // Asol amount, user ar operation number history te rakha. Eta fail korleo withdraw SUCCESS-i.
+    await client.query(`
+        UPDATE transactions SET amount = $2, web_user_id = $3, reference_id = $4
+        WHERE id = (SELECT MAX(id) FROM transactions
+                    WHERE type = 'withdraw' AND TRIM(withdraw_code) = $1 AND status = 'PENDING')
+    `, [code, op.Sum, op.UserId, String(op.OperationId)])
+        .catch(err => console.error("[hybrid] withdraw details save hoyni:", err.message));
+
+    if (userId && String(op.UserId) !== String(userId)) {
+        console.error("[hybrid] WITHDRAW MISMATCH", op.OperationId);
+        throw new Error("MISMATCH: operation " + op.OperationId);
+    }
+
+    console.log("[hybrid] WITHDRAW SUCCESS", op.OperationId, "amount", op.Sum, (Date.now() - t1) + "ms");
+    return { success: true, amount: op.Sum, operationId: op.OperationId };
 }
 
 
