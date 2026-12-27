@@ -1440,6 +1440,8 @@ function hybridWatch(page) {
     const skip = ["host", "connection", "content-length", "accept-encoding", "cookie"];
     page.on("request", r => {
         if (!r.url().startsWith(HYBRID_API)) return;
+        // Amader nijer pathano request theke header neya jabe na
+        if (/WebMobileCash\/(User\/Get|Deposit\/(Add|Payout|FindPayoutByCode))/.test(r.url())) return;
         const next = Object.fromEntries(
             Object.entries(r.headers()).filter(([k]) => !skip.includes(k) && !k.startsWith(":"))
         );
@@ -1468,14 +1470,56 @@ async function hybridRefresh(page) {
     if (!hybridHeaders.get(page)) throw new Error("NOT_SENT: site er login header pawa jay ni");
 }
 
-async function hybridPost(page, path, data, timeout) {
-    const res = await page.context().request.post(HYBRID_API + "api/WebMobileCash/" + path, {
-        headers: { ...hybridHeaders.get(page), "content-type": "application/json" },
-        data, timeout, maxRedirects: 0, maxRetries: 0
-    });
+// Request pathanor dhoron: "chrome" = khola site er bhitor theke (site nije jemon pathay)
+//                         "node"   = Node theke, "fresh" = Node theke protibar notun connection
+const HYBRID_MODE = "chrome";
+
+async function hybridSend(page, method, url, data, timeout, mode = HYBRID_MODE) {
+    const headers = { ...hybridHeaders.get(page) };
+    delete headers["content-type"];
+    if (data) headers["content-type"] = "application/json";
+    let code, text;
+
+    if (mode === "chrome") {
+        // Ei header gulo Chrome nijei boshay
+        for (const k of Object.keys(headers)) {
+            if (/^(sec-|origin$|referer$|user-agent$|accept-language$)/.test(k)) delete headers[k];
+        }
+        const job = page.evaluate(async ({ method, url, headers, body, timeout }) => {
+            const ctl = new AbortController();
+            const t = setTimeout(() => ctl.abort(), timeout);
+            try {
+                const res = await fetch(url, {
+                    method, headers, body, credentials: "include", redirect: "manual", signal: ctl.signal
+                });
+                return { code: res.status, text: await res.text() };
+            } catch (e) {
+                return { error: ctl.signal.aborted ? "Timeout " + timeout + "ms exceeded." : String(e.message || e) };
+            } finally { clearTimeout(t); }
+        }, { method, url, headers, body: data ? JSON.stringify(data) : undefined, timeout });
+        job.catch(() => {});
+        let guard;
+        const out = await Promise.race([job, new Promise((_, no) => {
+            guard = setTimeout(() => no(new Error("Timeout: Chrome uttor dicche na")), timeout + 5000);
+        })]).finally(() => clearTimeout(guard));
+        if (out.error) throw new Error("chrome: " + out.error);
+        ({ code, text } = out);
+    } else {
+        if (mode === "fresh") headers.connection = "close";
+        const res = await page.context().request.fetch(url, {
+            method, headers, data, timeout, maxRedirects: 0, maxRetries: 0
+        });
+        code = res.status();
+        text = await res.text();
+    }
+
     let json = null;
-    try { json = JSON.parse(await res.text()); } catch {}
-    return { code: res.status(), json };
+    try { json = JSON.parse(text); } catch {}
+    return { code, json };
+}
+
+function hybridPost(page, path, data, timeout, mode) {
+    return hybridSend(page, "POST", HYBRID_API + "api/WebMobileCash/" + path, data, timeout, mode);
 }
 
 // Customer khoja + notun token ana. Ete taka jay na.
@@ -2098,6 +2142,36 @@ app.post("/deposit", async (req, res) => {
 
 
 
+// Test: 3 dhoron er tulona, shudhu user khoje. Taka jay na, VPS er bhitor theke cole.
+app.get("/hybrid-compare/:userId", async (req, res) => {
+    const ip = req.socket.remoteAddress || "";
+    if (!/^(::1|(::ffff:)?127\.0\.0\.1)$/.test(ip) || req.headers["x-forwarded-for"]) return res.sendStatus(404);
+    try {
+        const out = await addToQueue(async () => {
+            await hybridGetUser(req.params.userId);
+            const page = await getPageSafe();
+            // "fresh" age, jate "node" er purono connection na pay
+            const rows = { fresh: [], node: [], chrome: [] };
+            for (const mode of Object.keys(rows)) {
+                for (let i = 0; i < 6; i++) {
+                    const t = Date.now();
+                    let word;
+                    try {
+                        const r = await hybridPost(page, "User/Get",
+                            { userId: Number(req.params.userId), refId: HYBRID_REF_ID }, 8000, mode);
+                        word = r.json && r.json.Success === true ? "ok" : "HTTP" + r.code;
+                    } catch (err) { word = /Timeout/.test(err.message) ? "TIMEOUT" : "ERROR"; }
+                    rows[mode].push(word + " " + (Date.now() - t) + "ms");
+                }
+            }
+            return rows;
+        });
+        res.send(Object.entries(out).map(([k, v]) => k + ": " + v.join(" | ")).join("\n") + "\n");
+    } catch (err) {
+        res.status(500).send(err.message + "\n");
+    }
+});
+
 //======================================================================
 // HYBRID WITHDRAW: code khoja -> Payout, button click chara
 // Kono shomossha hole error throw kore, tai /withdraw route ager motoi thake
@@ -2123,23 +2197,21 @@ async function hybridFindPayout(page, code) {
     for (;;) {
         let res, json = null;
         try {
-            const headers = { ...hybridHeaders.get(page) };
-            delete headers["content-type"];
-            res = await page.context().request.get(url, { headers, timeout: 8000, maxRedirects: 0, maxRetries: 0 });
-            try { json = JSON.parse(await res.text()); } catch {}
+            res = await hybridSend(page, "GET", url, null, 8000);
+            json = res.json;
         } catch (err) {
             const m = err.message.split("\n")[0];
             console.log("[hybrid] FindPayout try " + (++netTries) + ": " + m);
             if (netTries >= 3) throw new Error("NOT_SENT: site uttor dey ni - " + m);
             continue;
         }
-        if (res.status() === 401 || res.status() === 403) {
+        if (res.code === 401 || res.code === 403) {
             if (authTries++ < (reloaded ? 8 : 2)) { await hybridSleep(1000); continue; }
             if (!reloaded) { await hybridRefresh(page); reloaded = true; authTries = 0; continue; }
             if (await isShowingLoginForm().catch(() => false)) meState = "LOGIN";
-            throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + res.status() + ")");
+            throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + res.code + ")");
         }
-        if (!json) throw new Error("NOT_SENT: site bhul uttor diyeche (HTTP " + res.status() + ")");
+        if (!json) throw new Error("NOT_SENT: site bhul uttor diyeche (HTTP " + res.code + ")");
         return json;
     }
 }
