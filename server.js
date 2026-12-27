@@ -1474,7 +1474,21 @@ async function hybridRefresh(page) {
 //                         "node"   = Node theke, "fresh" = Node theke protibar notun connection
 const HYBRID_MODE = "chrome";
 
-async function hybridSend(page, method, url, data, timeout, mode = HYBRID_MODE) {
+// Site khub druto pora por request nile mana kore ba atke dey, tai majhe birati
+const HYBRID_GAP = 3000;
+let hybridLastAt = 0;
+
+async function hybridSend(page, method, url, data, timeout, mode = HYBRID_MODE, gap = HYBRID_GAP) {
+    const wait = hybridLastAt + gap - Date.now();
+    if (wait > 0) await hybridSleep(wait);
+    try {
+        return await hybridSendNow(page, method, url, data, timeout, mode);
+    } finally {
+        hybridLastAt = Date.now();
+    }
+}
+
+async function hybridSendNow(page, method, url, data, timeout, mode) {
     const headers = { ...hybridHeaders.get(page) };
     delete headers["content-type"];
     if (data) headers["content-type"] = "application/json";
@@ -1518,8 +1532,8 @@ async function hybridSend(page, method, url, data, timeout, mode = HYBRID_MODE) 
     return { code, json };
 }
 
-function hybridPost(page, path, data, timeout, mode) {
-    return hybridSend(page, "POST", HYBRID_API + "api/WebMobileCash/" + path, data, timeout, mode);
+function hybridPost(page, path, data, timeout, mode, gap) {
+    return hybridSend(page, "POST", HYBRID_API + "api/WebMobileCash/" + path, data, timeout, mode, gap);
 }
 
 // Customer khoja + notun token ana. Ete taka jay na.
@@ -1555,6 +1569,12 @@ async function hybridGetUser(webUserId) {
     if (isAuthFail(r)) {
         if (await isShowingLoginForm().catch(() => false)) meState = "LOGIN";
         throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + r.code + ")");
+    }
+    // Site "na" bolle ekbar theme abar try, karon druto request eo site "na" bole
+    if (r.code === 200 && (!r.json || r.json.Success !== true)) {
+        console.log("[hybrid] User/Get na:", r.json ? r.json.MessageId + " " + r.json.Message : "JSON na");
+        await hybridSleep(2000);
+        r = await ask();
     }
     const u = r.json && r.json.User;
     if (!r.json || r.json.Success !== true || !u || !u.Token) {
@@ -2142,7 +2162,7 @@ app.post("/deposit", async (req, res) => {
 
 
 
-// Test: 3 dhoron er tulona, shudhu user khoje. Taka jay na, VPS er bhitor theke cole.
+// Test: birati diye ar birati chara tulona, shudhu user khoje. Taka jay na, VPS er bhitor theke cole.
 app.get("/hybrid-compare/:userId", async (req, res) => {
     const ip = req.socket.remoteAddress || "";
     if (!/^(::1|(::ffff:)?127\.0\.0\.1)$/.test(ip) || req.headers["x-forwarded-for"]) return res.sendStatus(404);
@@ -2150,23 +2170,25 @@ app.get("/hybrid-compare/:userId", async (req, res) => {
         const out = await addToQueue(async () => {
             await hybridGetUser(req.params.userId);
             const page = await getPageSafe();
-            // "fresh" age, jate "node" er purono connection na pay
-            const rows = { fresh: [], node: [], chrome: [] };
-            for (const mode of Object.keys(rows)) {
-                for (let i = 0; i < 6; i++) {
+            const lines = [];
+            for (const [name, gap, count] of [["birati 3s", HYBRID_GAP, 8], ["birati chara", 0, 4]]) {
+                lines.push("== " + name);
+                for (let i = 0; i < count; i++) {
+                    await hybridSleep(gap);
                     const t = Date.now();
                     let word;
                     try {
                         const r = await hybridPost(page, "User/Get",
-                            { userId: Number(req.params.userId), refId: HYBRID_REF_ID }, 8000, mode);
-                        word = r.json && r.json.Success === true ? "ok" : "HTTP" + r.code;
-                    } catch (err) { word = /Timeout/.test(err.message) ? "TIMEOUT" : "ERROR"; }
-                    rows[mode].push(word + " " + (Date.now() - t) + "ms");
+                            { userId: Number(req.params.userId), refId: HYBRID_REF_ID }, 8000, HYBRID_MODE, 0);
+                        word = r.json && r.json.Success === true ? "ok"
+                            : "NA HTTP" + r.code + " " + (r.json ? r.json.MessageId + " " + r.json.Message : "JSON na");
+                    } catch (err) { word = err.message.split("\n")[0]; }
+                    lines.push((Date.now() - t) + "ms " + word);
                 }
             }
-            return rows;
+            return lines;
         });
-        res.send(Object.entries(out).map(([k, v]) => k + ": " + v.join(" | ")).join("\n") + "\n");
+        res.send(out.join("\n") + "\n");
     } catch (err) {
         res.status(500).send(err.message + "\n");
     }
