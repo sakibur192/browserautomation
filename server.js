@@ -1431,6 +1431,7 @@ app.get("/setup-database", async (req, res) => {
 const HYBRID_SITE =  "https://businessweb-mobi.com";
 const HYBRID_API = HYBRID_SITE + "/main-api/";
 const HYBRID_REF_ID = 216;
+const HYBRID_DEPOSIT_TIMEOUT = 45000; // deposit er uttor er jonno opekkha
 const hybridHeaders = new WeakMap(); // page -> site er nijer login header
 
 function hybridWatch(page) {
@@ -1439,11 +1440,23 @@ function hybridWatch(page) {
     const skip = ["host", "connection", "content-length", "accept-encoding", "cookie"];
     page.on("request", r => {
         if (!r.url().startsWith(HYBRID_API)) return;
-        hybridHeaders.set(page, Object.fromEntries(
+        const next = Object.fromEntries(
             Object.entries(r.headers()).filter(([k]) => !skip.includes(k) && !k.startsWith(":"))
-        ));
+        );
+        // Login chara request jeno login shoho header ta muche na dey
+        const old = hybridHeaders.get(page);
+        if (old && old.authorization && !next.authorization) return;
+        hybridHeaders.set(page, next);
     });
 }
+
+// Browser khullei header dhora shuru, jate prothom deposit e reload na lage
+setInterval(() => {
+    try { const p = getPage(); if (p && !p.isClosed()) hybridWatch(p); } catch {}
+}, 1000);
+
+const hybridSleep = ms => new Promise(r => setTimeout(r, ms));
+const isAuthFail = r => r.code === 401 || r.code === 403;
 
 // Page ekbar reload kore notun login header neya
 async function hybridRefresh(page) {
@@ -1470,14 +1483,32 @@ async function hybridGetUser(webUserId) {
     if (!/^\d+$/.test(String(webUserId))) throw new Error("NOT_SENT: User ID thik na");
     const page = await getPageSafe();
     hybridWatch(page);
-    let fresh = false;
-    if (!hybridHeaders.get(page)) { await hybridRefresh(page); fresh = true; }
+    let reloaded = false;
+    if (!hybridHeaders.get(page)) { await hybridRefresh(page); reloaded = true; }
 
-    const ask = () => hybridPost(page, "User/Get",
-        { userId: Number(webUserId), refId: HYBRID_REF_ID }, 10000);
-    let r = await ask();
-    if ((r.code === 401 || r.code === 403) && !fresh) { await hybridRefresh(page); r = await ask(); }
-    if (r.code === 401 || r.code === 403) {
+    // Ei dhape taka jay na, tai network e atkale nirapode abar try kora jay
+    const ask = async () => {
+        for (let i = 1; ; i++) {
+            try {
+                return await hybridPost(page, "User/Get",
+                    { userId: Number(webUserId), refId: HYBRID_REF_ID }, 8000);
+            } catch (err) {
+                const m = err.message.split("\n")[0];
+                console.log("[hybrid] User/Get try " + i + ": " + m);
+                if (i >= 3) throw new Error("NOT_SENT: site uttor dey ni - " + m);
+            }
+        }
+    };
+    // Reload er por site er login token ashte ektu shomoy lage, tai opekkha kore abar try
+    const askUntilLogin = async tries => {
+        let x = await ask();
+        for (let i = 0; i < tries && isAuthFail(x); i++) { await hybridSleep(1000); x = await ask(); }
+        return x;
+    };
+
+    let r = await askUntilLogin(reloaded ? 8 : 2);
+    if (isAuthFail(r) && !reloaded) { await hybridRefresh(page); r = await askUntilLogin(8); }
+    if (isAuthFail(r)) {
         if (await isShowingLoginForm().catch(() => false)) meState = "LOGIN";
         throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + r.code + ")");
     }
@@ -1510,12 +1541,19 @@ async function deposit(webUserId, amount) {
     }
 
     console.log("[hybrid] START", webUserId, sum);
+    const t0 = Date.now();
     const user = await hybridGetUser(webUserId);
+    const t1 = Date.now();
+    console.log("[hybrid] USER OK", (t1 - t0) + "ms");
 
     let r;
     try {
-        r = await hybridPost(user.page, "Deposit/Add", { amount: sum, userToken: user.token }, 20000);
+        r = await hybridPost(user.page, "Deposit/Add", { amount: sum, userToken: user.token }, HYBRID_DEPOSIT_TIMEOUT);
     } catch (err) {
+        // Connection-i hoyni, mane request site porjonto jay ni
+        if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/.test(err.message)) {
+            throw new Error("NOT_SENT: site e connect hoyni");
+        }
         console.error("[hybrid] UNKNOWN", err.message.split("\n")[0]);
         return { success: false, reason: "UNKNOWN: " + err.message.split("\n")[0] };
     }
@@ -1529,7 +1567,7 @@ async function deposit(webUserId, amount) {
             console.error("[hybrid] MISMATCH", operationId);
             return { success: false, reason: "MISMATCH: operation " + operationId, operationId };
         }
-        console.log("[hybrid] SUCCESS", operationId);
+        console.log("[hybrid] SUCCESS", operationId, (Date.now() - t1) + "ms");
         return { success: true, operationId };
     }
     if (d && d.Success === false) return { success: false, reason: "REFUSED: " + (d.Message || d.MessageId) };
