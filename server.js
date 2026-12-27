@@ -1260,169 +1260,302 @@ app.get("/setup-database", async (req, res) => {
 
 // }
 
-async function deposit(webUserId, amount) {
+// async function deposit(webUserId, amount) {
 
-    const page = await getPageSafe();
+//     const page = await getPageSafe();
 
-    console.log("\n==============================");
-    console.log("START DEPOSIT");
-    console.log("User:", webUserId);
-    console.log("Amount:", amount);
-    console.log("==============================");
+//     console.log("\n==============================");
+//     console.log("START DEPOSIT");
+//     console.log("User:", webUserId);
+//     console.log("Amount:", amount);
+//     console.log("==============================");
 
-    try {
+//     try {
 
-        //----------------------------------------------------
-        // Open Deposit Modal
-        //----------------------------------------------------
+//         //----------------------------------------------------
+//         // Open Deposit Modal
+//         //----------------------------------------------------
 
-        await page.reload();
-        await page.waitForLoadState("domcontentloaded");
+//         await page.reload();
+//         await page.waitForLoadState("domcontentloaded");
 
-        console.log("[1] Clicking Deposit button...");
+//         console.log("[1] Clicking Deposit button...");
 
-        await page.getByTestId("deposit-show-button").click();
+//         await page.getByTestId("deposit-show-button").click();
 
-        //----------------------------------------------------
-        // Wait for User ID Input
-        //----------------------------------------------------
+//         //----------------------------------------------------
+//         // Wait for User ID Input
+//         //----------------------------------------------------
 
-        console.log("[2] Waiting for User ID input...");
+//         console.log("[2] Waiting for User ID input...");
 
-        const userInput = page
-            .locator('div[data-testid="deposit-search-user-input"]')
-            .locator("input#client_id");
+//         const userInput = page
+//             .locator('div[data-testid="deposit-search-user-input"]')
+//             .locator("input#client_id");
 
-        await userInput.waitFor({
-            state: "visible",
-            timeout: 30000
-        });
+//         await userInput.waitFor({
+//             state: "visible",
+//             timeout: 30000
+//         });
 
-        console.log("[3] Filling User ID...");
+//         console.log("[3] Filling User ID...");
 
-        await userInput.click();
+//         await userInput.click();
 
-        await userInput.press("Control+A");
-        await userInput.press("Backspace");
+//         await userInput.press("Control+A");
+//         await userInput.press("Backspace");
 
-        await userInput.fill(String(webUserId));
+//         await userInput.fill(String(webUserId));
 
-        const typedId = await userInput.inputValue();
+//         const typedId = await userInput.inputValue();
 
-        console.log("Typed User ID =", typedId);
+//         console.log("Typed User ID =", typedId);
 
-        if (typedId !== String(webUserId)) {
-            throw new Error(
-                `User ID mismatch. Expected ${webUserId}, Got ${typedId}`
-            );
-        }
+//         if (typedId !== String(webUserId)) {
+//             throw new Error(
+//                 `User ID mismatch. Expected ${webUserId}, Got ${typedId}`
+//             );
+//         }
 
-        //----------------------------------------------------
-        // Click Next
-        //----------------------------------------------------
+//         //----------------------------------------------------
+//         // Click Next
+//         //----------------------------------------------------
 
-        console.log("[4] Clicking Next...");
+//         console.log("[4] Clicking Next...");
 
-        const nextButton = page.getByTestId("deposit-search-user-submit");
+//         const nextButton = page.getByTestId("deposit-search-user-submit");
 
-        await nextButton.waitFor({
-            state: "visible"
-        });
+//         await nextButton.waitFor({
+//             state: "visible"
+//         });
 
-        await Promise.all([
-            nextButton.click(),
-            page.waitForLoadState("networkidle").catch(() => {})
-        ]);
+//         await Promise.all([
+//             nextButton.click(),
+//             page.waitForLoadState("networkidle").catch(() => {})
+//         ]);
 
-        console.log("[5] Waiting for Amount input...");
+//         console.log("[5] Waiting for Amount input...");
 
-        //----------------------------------------------------
-        // Wait Amount Input
-        //----------------------------------------------------
+//         //----------------------------------------------------
+//         // Wait Amount Input
+//         //----------------------------------------------------
 
-        // const amountInput = page.locator("input#amount");
- const amountInput = page.locator('input[data-testid="deposit-amount-input"]');
+//         // const amountInput = page.locator("input#amount");
+//  const amountInput = page.locator('input[data-testid="deposit-amount-input"]');
 
-        await amountInput.waitFor({
-            state: "visible",
-            timeout: 30000
-        });
+//         await amountInput.waitFor({
+//             state: "visible",
+//             timeout: 30000
+//         });
 
-        console.log("[6] Filling Amount...");
+//         console.log("[6] Filling Amount...");
 
-        await amountInput.click();
+//         await amountInput.click();
 
-        await amountInput.press("Control+A");
-        await amountInput.press("Backspace");
+//         await amountInput.press("Control+A");
+//         await amountInput.press("Backspace");
 
-        await amountInput.fill(String(amount));
+//         await amountInput.fill(String(amount));
 
-        const typedAmount = await amountInput.inputValue();
+//         const typedAmount = await amountInput.inputValue();
 
-        console.log("Typed Amount =", typedAmount);
+//         console.log("Typed Amount =", typedAmount);
 
-        //----------------------------------------------------
-        // Deposit Button
-        //----------------------------------------------------
+//         //----------------------------------------------------
+//         // Deposit Button
+//         //----------------------------------------------------
 
-        console.log("[7] Waiting Deposit button...");
+//         console.log("[7] Waiting Deposit button...");
 
-        const depositModal = page.getByTestId("modal-deposit-amount");
+//         const depositModal = page.getByTestId("modal-deposit-amount");
 
-        await depositModal.waitFor({
-            state: "visible"
-        });
+//         await depositModal.waitFor({
+//             state: "visible"
+//         });
 
-        const depositButton = depositModal.getByRole("button", {
-            name: "Deposit"
-        });
+//         const depositButton = depositModal.getByRole("button", {
+//             name: "Deposit"
+//         });
 
-        await depositButton.click();
+//         await depositButton.click();
 
-        //----------------------------------------------------
-        // Look for Error Toast vs. Success Path
-        //----------------------------------------------------
-        console.log("[8] Checking transaction outcome...");
+//         //----------------------------------------------------
+//         // Look for Error Toast vs. Success Path
+//         //----------------------------------------------------
+//         console.log("[8] Checking transaction outcome...");
 
-        // Give the network and UI animations a clear moment to settle down
-        await page.waitForTimeout(2000);
+//         // Give the network and UI animations a clear moment to settle down
+//         await page.waitForTimeout(2000);
 
-        // Explicitly check if a visible error message toast is on screen right now
-        const errorToastSelector = 'h4.custom-toast__title[data-v-38b0b119]';
-        const activeErrorToast = page.locator(errorToastSelector).filter({ hasText: 'Error' });
-        const isErrorVisible = await activeErrorToast.isVisible().catch(() => false);
+//         // Explicitly check if a visible error message toast is on screen right now
+//         const errorToastSelector = 'h4.custom-toast__title[data-v-38b0b119]';
+//         const activeErrorToast = page.locator(errorToastSelector).filter({ hasText: 'Error' });
+//         const isErrorVisible = await activeErrorToast.isVisible().catch(() => false);
 
-        if (isErrorVisible) {
-            console.log("========== FAILED (Toast Error Confirmed) ==========");
-            return {
-                success: false,
-                reason: "Error toast appeared on page."
-            };
-        }
+//         if (isErrorVisible) {
+//             console.log("========== FAILED (Toast Error Confirmed) ==========");
+//             return {
+//                 success: false,
+//                 reason: "Error toast appeared on page."
+//             };
+//         }
 
-        console.log("No active error toast visible. Verification clear.");
-        console.log("========== SUCCESS ==========");
+//         console.log("No active error toast visible. Verification clear.");
+//         console.log("========== SUCCESS ==========");
 
-        return {
-            success: true
-        };
+//         return {
+//             success: true
+//         };
 
-    } catch (err) {
+//     } catch (err) {
 
-        console.log("========== FAILED ==========");
-        console.log(err);
+//         console.log("========== FAILED ==========");
+//         console.log(err);
 
-        try {
-            // await page.screenshot({
-            //     path: `deposit-error-${Date.now()}.png`,
-            //     fullPage: true
-            // });
-            console.log("Screenshot saved.");
-        } catch {}
+//         try {
+//             // await page.screenshot({
+//             //     path: `deposit-error-${Date.now()}.png`,
+//             //     fullPage: true
+//             // });
+//             console.log("Screenshot saved.");
+//         } catch {}
 
-        throw err;
-    }
+//         throw err;
+//     }
+// }
+
+
+//======================================================================
+// HYBRID DEPOSIT: button click er bodole shorashori 2 ta request
+//======================================================================
+const HYBRID_SITE =  "https://businessweb-mobi.com";
+const HYBRID_API = HYBRID_SITE + "/main-api/";
+const HYBRID_REF_ID = 216;
+const hybridHeaders = new WeakMap(); // page -> site er nijer login header
+
+function hybridWatch(page) {
+    if (hybridHeaders.has(page)) return;
+    hybridHeaders.set(page, null);
+    const skip = ["host", "connection", "content-length", "accept-encoding", "cookie"];
+    page.on("request", r => {
+        if (!r.url().startsWith(HYBRID_API)) return;
+        hybridHeaders.set(page, Object.fromEntries(
+            Object.entries(r.headers()).filter(([k]) => !skip.includes(k) && !k.startsWith(":"))
+        ));
+    });
 }
+
+// Page ekbar reload kore notun login header neya
+async function hybridRefresh(page) {
+    hybridHeaders.set(page, null);
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
+    for (let i = 0; i < 50 && !hybridHeaders.get(page); i++) {
+        await new Promise(r => setTimeout(r, 200));
+    }
+    if (!hybridHeaders.get(page)) throw new Error("NOT_SENT: site er login header pawa jay ni");
+}
+
+async function hybridPost(page, path, data, timeout) {
+    const res = await page.context().request.post(HYBRID_API + "api/WebMobileCash/" + path, {
+        headers: { ...hybridHeaders.get(page), "content-type": "application/json" },
+        data, timeout, maxRedirects: 0, maxRetries: 0
+    });
+    let json = null;
+    try { json = JSON.parse(await res.text()); } catch {}
+    return { code: res.status(), json };
+}
+
+// Customer khoja + notun token ana. Ete taka jay na.
+async function hybridGetUser(webUserId) {
+    if (!/^\d+$/.test(String(webUserId))) throw new Error("NOT_SENT: User ID thik na");
+    const page = await getPageSafe();
+    hybridWatch(page);
+    let fresh = false;
+    if (!hybridHeaders.get(page)) { await hybridRefresh(page); fresh = true; }
+
+    const ask = () => hybridPost(page, "User/Get",
+        { userId: Number(webUserId), refId: HYBRID_REF_ID }, 10000);
+    let r = await ask();
+    if ((r.code === 401 || r.code === 403) && !fresh) { await hybridRefresh(page); r = await ask(); }
+    if (r.code === 401 || r.code === 403) {
+        if (await isShowingLoginForm().catch(() => false)) meState = "LOGIN";
+        throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + r.code + ")");
+    }
+    const u = r.json && r.json.User;
+    if (!r.json || r.json.Success !== true || !u || !u.Token) {
+        throw new Error("NOT_SENT: user pawa jay ni - " + ((r.json && r.json.Message) || "HTTP " + r.code));
+    }
+    if (String(u.Id) !== String(webUserId)) throw new Error("NOT_SENT: site onno user diyeche");
+    return { page, id: u.Id, name: u.Name, token: u.Token };
+}
+
+async function deposit(webUserId, amount) {
+    const sum = Number(amount);
+    if (!Number.isFinite(sum) || sum <= 0) throw new Error("NOT_SENT: amount thik na");
+
+    // Ager kono deposit er fol ojana thakle abar pathabe na (double deposit bondho)
+    const risk = await client.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE failure_reason LIKE 'MISMATCH%')::int AS mismatch,
+          COUNT(*) FILTER (WHERE web_user_id = $1 AND amount = $2 AND failure_reason LIKE 'UNKNOWN%')::int AS unknown,
+          COUNT(*) FILTER (WHERE web_user_id = $1 AND amount = $2 AND status = 'PENDING')::int AS pending
+        FROM transactions
+        WHERE type = 'deposit' AND created_at > NOW() - INTERVAL '24 hours'
+    `, [webUserId, sum]);
+    const k = risk.rows[0];
+    if (k.mismatch > 0) throw new Error("NOT_SENT: age MISMATCH deposit ta check korun");
+    // pending 1 ta = ei deposit nijei. Beshi hole ager ta majhpothe theme geche.
+    if (k.unknown > 0 || k.pending > 1) {
+        throw new Error("NOT_SENT: ei user er ager same amount er fol ojana, history check korun");
+    }
+
+    console.log("[hybrid] START", webUserId, sum);
+    const user = await hybridGetUser(webUserId);
+
+    let r;
+    try {
+        r = await hybridPost(user.page, "Deposit/Add", { amount: sum, userToken: user.token }, 20000);
+    } catch (err) {
+        console.error("[hybrid] UNKNOWN", err.message.split("\n")[0]);
+        return { success: false, reason: "UNKNOWN: " + err.message.split("\n")[0] };
+    }
+
+    const d = r.json, op = d && d.Operation;
+    if (r.code === 401) throw new Error("NOT_SENT: login shesh (HTTP 401)");
+    if (d && d.Success === true) {
+        const same = op && String(op.UserId) === String(webUserId) && Number(d.Summa) === sum;
+        const operationId = op && op.OperationId;
+        if (!same) {
+            console.error("[hybrid] MISMATCH", operationId);
+            return { success: false, reason: "MISMATCH: operation " + operationId, operationId };
+        }
+        console.log("[hybrid] SUCCESS", operationId);
+        return { success: true, operationId };
+    }
+    if (d && d.Success === false) return { success: false, reason: "REFUSED: " + (d.Message || d.MessageId) };
+    return { success: false, reason: "UNKNOWN: HTTP " + r.code };
+}
+
+// Test: shudhu VPS er bhitor theke cole, taka jay na
+app.get("/hybrid-check/:userId", async (req, res) => {
+    const ip = req.socket.remoteAddress || "";
+    if (!/^(::1|(::ffff:)?127\.0\.0\.1)$/.test(ip) || req.headers["x-forwarded-for"]) return res.sendStatus(404);
+    try {
+        const t = Date.now();
+        const u = await addToQueue(() => hybridGetUser(req.params.userId));
+        res.json({ success: true, id: u.id, name: u.name, ms: Date.now() - t });
+    } catch (err) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+
+
+
+
+
+
+
 
 // app.post("/deposit", async (req, res) => {
 
