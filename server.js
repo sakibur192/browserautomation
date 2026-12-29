@@ -1438,7 +1438,6 @@ let traceSeq = 0;
 function whyStopped(msg, step) {
     if (/Mark transaction/.test(step)) return "MONEY ALREADY MOVED, only saving to the database failed. DO NOT RETRY, even if history says FAILED.";
     if (/^(Unauthorized|Missing field|Switch is OFF)/.test(msg)) return "Request was rejected at the start. Nothing was sent to the site.";
-    if (/^NOT_SENT.*(history check|MISMATCH)/.test(msg)) return "Blocked because of an EARLIER transaction with an unclear result. This one was not sent. Check the earlier one on the site before retrying.";
     if (/^NOT_SENT/.test(msg)) return "Money request was NOT completed. No money moved. Fix the reason above, then retry.";
     if (/^REFUSED/.test(msg)) return "The site answered NO. The reason above is the site's own message.";
     if (/^UNKNOWN/.test(msg)) return "Money request was sent but there is no clear answer. DO NOT RETRY, check the site history first.";
@@ -1665,26 +1664,6 @@ async function deposit(webUserId, amount) {
     const sum = Number(amount);
     if (!Number.isFinite(sum) || sum <= 0) throw new Error("NOT_SENT: amount thik na");
     T.ok("amount = " + sum);
-
-    // Ager kono deposit er fol ojana thakle abar pathabe na (double deposit bondho)
-    T.step("Safety check: old UNKNOWN / MISMATCH / PENDING deposits in last 24h");
-    const risk = await client.query(`
-        SELECT
-          COUNT(*) FILTER (WHERE failure_reason LIKE 'MISMATCH%')::int AS mismatch,
-          COUNT(*) FILTER (WHERE web_user_id = $1 AND amount = $2 AND failure_reason LIKE 'UNKNOWN%')::int AS unknown,
-          COUNT(*) FILTER (WHERE web_user_id = $1 AND amount = $2 AND status = 'PENDING')::int AS pending
-        FROM transactions
-        WHERE type = 'deposit' AND created_at > NOW() - INTERVAL '24 hours'
-    `, [webUserId, sum]);
-    const k = risk.rows[0];
-    T.info("mismatch = " + k.mismatch + ", unknown = " + k.unknown + ", pending = " + k.pending + " (1 pending is this deposit itself)");
-    if (k.mismatch > 0) throw new Error("NOT_SENT: age MISMATCH deposit ta check korun");
-    // pending 1 ta = ei deposit nijei. Beshi hole ager ta majhpothe theme geche.
-    if (k.unknown > 0 || k.pending > 1) {
-        throw new Error("NOT_SENT: ei user er ager same amount er fol ojana, history check korun");
-    }
-
-    T.ok("safe to continue");
 
     const user = await hybridGetUser(webUserId);
     const t1 = Date.now();
@@ -2355,23 +2334,6 @@ async function hybridFindPayout(page, code) {
 
 async function withdraw(withdrawCode) {
     const code = String(withdrawCode).trim();
-
-    // Ei code er ager fol ojana thakle abar pathabe na
-    T.step("Safety check: old UNKNOWN / MISMATCH / PENDING for this code in last 24h");
-    const risk = await client.query(`
-        SELECT
-          COUNT(*) FILTER (WHERE failure_reason LIKE 'UNKNOWN%' OR failure_reason LIKE 'MISMATCH%')::int AS unknown,
-          COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending
-        FROM transactions
-        WHERE type = 'withdraw' AND TRIM(withdraw_code) = $1
-          AND created_at > NOW() - INTERVAL '24 hours'
-    `, [code]);
-    T.info("unknown/mismatch = " + risk.rows[0].unknown + ", pending = " + risk.rows[0].pending + " (1 pending is this withdraw itself)");
-    if (risk.rows[0].unknown > 0 || risk.rows[0].pending > 1) {
-        throw new Error("NOT_SENT: ei withdraw code er ager fol ojana, history check korun");
-    }
-
-    T.ok("safe to continue, code = " + code);
 
     T.step("Get browser page");
     const page = await getPageSafe();
