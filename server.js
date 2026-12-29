@@ -1428,6 +1428,53 @@ app.get("/setup-database", async (req, res) => {
 //======================================================================
 // HYBRID DEPOSIT: button click er bodole shorashori 2 ta request
 //======================================================================
+
+//----------------------------------------------------------------------
+// STEP LOG: kothay thamlo ar keno thamlo, ta console e dekhar jonno
+// Token, cookie ba login header kokhono log hoy na.
+//----------------------------------------------------------------------
+let traceSeq = 0;
+
+function whyStopped(msg, step) {
+    if (/Mark transaction/.test(step)) return "MONEY ALREADY MOVED, only saving to the database failed. DO NOT RETRY, even if history says FAILED.";
+    if (/^(Unauthorized|Missing field|Switch is OFF)/.test(msg)) return "Request was rejected at the start. Nothing was sent to the site.";
+    if (/^NOT_SENT.*(history check|MISMATCH)/.test(msg)) return "Blocked because of an EARLIER transaction with an unclear result. This one was not sent. Check the earlier one on the site before retrying.";
+    if (/^NOT_SENT/.test(msg)) return "Money request was NOT completed. No money moved. Fix the reason above, then retry.";
+    if (/^REFUSED/.test(msg)) return "The site answered NO. The reason above is the site's own message.";
+    if (/^UNKNOWN/.test(msg)) return "Money request was sent but there is no clear answer. DO NOT RETRY, check the site history first.";
+    if (/^MISMATCH/.test(msg)) return "Site said success but the details differ. DO NOT RETRY, check this operation on the site.";
+    return "Unexpected error (code, browser or database). See the step above and the error stack below.";
+}
+
+function newTrace(kind) {
+    const id = kind + "#" + (++traceSeq);
+    const t0 = Date.now();
+    let n = 0, last = "start", held = "", stopped = false;
+    const out = (mark, text) => console.log(
+        new Date().toISOString().slice(11, 23) + " [" + id + " +" + (Date.now() - t0) + "ms] " + mark + " " + text
+    );
+    return {
+        // step = ekhon ja shuru hocche. Eirpor kichu na ashle ekhanei atkeche.
+        step(text) { last = (++n) + ". " + text; out("-->", last); },
+        // hold = porer check step holeo asol thamar jayga eta-i dekhabe
+        hold() { held = last; },
+        ok(text) { out("  OK", text); },
+        info(text) { out("  ..", text); },
+        stop(err) {
+            if (stopped) return;
+            stopped = true;
+            const msg = String((err && err.message) || err).split("\n")[0];
+            out("XXX", "STOPPED AT : " + (held || last));
+            out("XXX", "REASON     : " + msg);
+            out("XXX", "MEANING    : " + whyStopped(msg, held || last));
+        },
+        done(text) { out("===", "FINISHED: " + text); }
+    };
+}
+
+// Queue te ek shomoy ekta-i kaj cole, tai cholti kaj er trace ekhane thake
+let T = newTrace("BOOT");
+
 const HYBRID_SITE =  "https://businessweb-mobi.com";
 const HYBRID_API = HYBRID_SITE + "/main-api/";
 const HYBRID_REF_ID = 216;
@@ -1448,6 +1495,7 @@ function hybridWatch(page) {
         // Login chara request jeno login shoho header ta muche na dey
         const old = hybridHeaders.get(page);
         if (old && old.authorization && !next.authorization) return;
+        if (next.authorization && !(old && old.authorization)) console.log("[hybrid] login header captured from site");
         hybridHeaders.set(page, next);
     });
 }
@@ -1462,12 +1510,15 @@ const isAuthFail = r => r.code === 401 || r.code === 403;
 
 // Page ekbar reload kore notun login header neya
 async function hybridRefresh(page) {
+    T.step("Reload page to get a fresh login header");
     hybridHeaders.set(page, null);
     await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
+    T.ok("page reloaded, waiting up to 10s for the site to send its header");
     for (let i = 0; i < 50 && !hybridHeaders.get(page); i++) {
         await new Promise(r => setTimeout(r, 200));
     }
     if (!hybridHeaders.get(page)) throw new Error("NOT_SENT: site er login header pawa jay ni");
+    T.ok("header captured, has authorization = " + !!hybridHeaders.get(page).authorization);
 }
 
 // Request pathanor dhoron: "chrome" = khola site er bhitor theke (site nije jemon pathay)
@@ -1480,9 +1531,23 @@ let hybridLastAt = 0;
 
 async function hybridSend(page, method, url, data, timeout, mode = HYBRID_MODE, gap = HYBRID_GAP) {
     const wait = hybridLastAt + gap - Date.now();
-    if (wait > 0) await hybridSleep(wait);
+    if (wait > 0) {
+        T.info("waiting " + wait + "ms gap before next request");
+        await hybridSleep(wait);
+    }
+    const name = method + " " + url.replace(HYBRID_API + "api/WebMobileCash/", "");
+    const t = Date.now();
+    T.info("request SENDING " + name + " (mode " + mode + ", max " + timeout + "ms)");
     try {
-        return await hybridSendNow(page, method, url, data, timeout, mode);
+        const res = await hybridSendNow(page, method, url, data, timeout, mode);
+        const j = res.json;
+        T.info("request ANSWER  " + name + " -> HTTP " + res.code + " in " + (Date.now() - t) + "ms, " + (j
+            ? "Success=" + j.Success + " MessageId=" + j.MessageId + " Message=" + j.Message
+            : "NOT JSON: " + JSON.stringify(res.preview)));
+        return res;
+    } catch (err) {
+        T.info("request FAILED  " + name + " after " + (Date.now() - t) + "ms: " + err.message.split("\n")[0]);
+        throw err;
     } finally {
         hybridLastAt = Date.now();
     }
@@ -1529,7 +1594,7 @@ async function hybridSendNow(page, method, url, data, timeout, mode) {
 
     let json = null;
     try { json = JSON.parse(text); } catch {}
-    return { code, json };
+    return { code, json, preview: json ? "" : String(text).slice(0, 200) };
 }
 
 function hybridPost(page, path, data, timeout, mode, gap) {
@@ -1538,10 +1603,16 @@ function hybridPost(page, path, data, timeout, mode, gap) {
 
 // Customer khoja + notun token ana. Ete taka jay na.
 async function hybridGetUser(webUserId) {
+    T.step("Check User ID format");
     if (!/^\d+$/.test(String(webUserId))) throw new Error("NOT_SENT: User ID thik na");
+    T.ok("User ID format is valid");
+
+    T.step("Get browser page (user lookup)");
     const page = await getPageSafe();
+    T.ok("page ready, url = " + page.url().split("?")[0]);
     hybridWatch(page);
     let reloaded = false;
+    T.info("login header in memory = " + !!hybridHeaders.get(page));
     if (!hybridHeaders.get(page)) { await hybridRefresh(page); reloaded = true; }
 
     // Ei dhape taka jay na, tai network e atkale nirapode abar try kora jay
@@ -1552,7 +1623,7 @@ async function hybridGetUser(webUserId) {
                     { userId: Number(webUserId), refId: HYBRID_REF_ID }, 8000);
             } catch (err) {
                 const m = err.message.split("\n")[0];
-                console.log("[hybrid] User/Get try " + i + ": " + m);
+                T.info("User/Get try " + i + " of 3 failed: " + m);
                 if (i >= 3) throw new Error("NOT_SENT: site uttor dey ni - " + m);
             }
         }
@@ -1560,35 +1631,43 @@ async function hybridGetUser(webUserId) {
     // Reload er por site er login token ashte ektu shomoy lage, tai opekkha kore abar try
     const askUntilLogin = async tries => {
         let x = await ask();
-        for (let i = 0; i < tries && isAuthFail(x); i++) { await hybridSleep(1000); x = await ask(); }
+        for (let i = 0; i < tries && isAuthFail(x); i++) { T.info("HTTP " + x.code + " = not logged in yet, retry " + (i + 1) + " of " + tries); await hybridSleep(1000); x = await ask(); }
         return x;
     };
 
+    T.step("Find customer " + webUserId + " on site (User/Get)");
     let r = await askUntilLogin(reloaded ? 8 : 2);
-    if (isAuthFail(r) && !reloaded) { await hybridRefresh(page); r = await askUntilLogin(8); }
+    if (isAuthFail(r) && !reloaded) { T.info("still HTTP " + r.code + ", reloading page once"); await hybridRefresh(page); T.step("Find customer again after reload (User/Get)"); r = await askUntilLogin(8); }
     if (isAuthFail(r)) {
-        if (await isShowingLoginForm().catch(() => false)) meState = "LOGIN";
+        const formShown = await isShowingLoginForm().catch(() => false);
+        T.info("login form is showing = " + formShown);
+        if (formShown) meState = "LOGIN";
         throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + r.code + ")");
     }
     // Site "na" bolle ekbar theme abar try, karon druto request eo site "na" bole
     if (r.code === 200 && (!r.json || r.json.Success !== true)) {
-        console.log("[hybrid] User/Get na:", r.json ? r.json.MessageId + " " + r.json.Message : "JSON na");
+        T.info("site said no to User/Get, waiting 2s and asking one more time");
         await hybridSleep(2000);
         r = await ask();
     }
+    T.step("Check customer details from site");
     const u = r.json && r.json.User;
     if (!r.json || r.json.Success !== true || !u || !u.Token) {
         throw new Error("NOT_SENT: user pawa jay ni - " + ((r.json && r.json.Message) || "HTTP " + r.code));
     }
     if (String(u.Id) !== String(webUserId)) throw new Error("NOT_SENT: site onno user diyeche");
+    T.ok("customer found: id = " + u.Id + ", userToken received = yes");
     return { page, id: u.Id, name: u.Name, token: u.Token };
 }
 
 async function deposit(webUserId, amount) {
+    T.step("Check amount");
     const sum = Number(amount);
     if (!Number.isFinite(sum) || sum <= 0) throw new Error("NOT_SENT: amount thik na");
+    T.ok("amount = " + sum);
 
     // Ager kono deposit er fol ojana thakle abar pathabe na (double deposit bondho)
+    T.step("Safety check: old UNKNOWN / MISMATCH / PENDING deposits in last 24h");
     const risk = await client.query(`
         SELECT
           COUNT(*) FILTER (WHERE failure_reason LIKE 'MISMATCH%')::int AS mismatch,
@@ -1598,18 +1677,19 @@ async function deposit(webUserId, amount) {
         WHERE type = 'deposit' AND created_at > NOW() - INTERVAL '24 hours'
     `, [webUserId, sum]);
     const k = risk.rows[0];
+    T.info("mismatch = " + k.mismatch + ", unknown = " + k.unknown + ", pending = " + k.pending + " (1 pending is this deposit itself)");
     if (k.mismatch > 0) throw new Error("NOT_SENT: age MISMATCH deposit ta check korun");
     // pending 1 ta = ei deposit nijei. Beshi hole ager ta majhpothe theme geche.
     if (k.unknown > 0 || k.pending > 1) {
         throw new Error("NOT_SENT: ei user er ager same amount er fol ojana, history check korun");
     }
 
-    console.log("[hybrid] START", webUserId, sum);
-    const t0 = Date.now();
+    T.ok("safe to continue");
+
     const user = await hybridGetUser(webUserId);
     const t1 = Date.now();
-    console.log("[hybrid] USER OK", (t1 - t0) + "ms");
 
+    T.step("SEND MONEY: Deposit/Add, user " + webUserId + ", amount " + sum);
     let r;
     try {
         r = await hybridPost(user.page, "Deposit/Add", { amount: sum, userToken: user.token }, HYBRID_DEPOSIT_TIMEOUT);
@@ -1618,20 +1698,21 @@ async function deposit(webUserId, amount) {
         if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/.test(err.message)) {
             throw new Error("NOT_SENT: site e connect hoyni");
         }
-        console.error("[hybrid] UNKNOWN", err.message.split("\n")[0]);
+        T.info("no answer after sending, result is UNKNOWN");
         return { success: false, reason: "UNKNOWN: " + err.message.split("\n")[0] };
     }
 
+    T.step("Read the site's deposit answer");
     const d = r.json, op = d && d.Operation;
     if (r.code === 401) throw new Error("NOT_SENT: login shesh (HTTP 401)");
     if (d && d.Success === true) {
         const same = op && String(op.UserId) === String(webUserId) && Number(d.Summa) === sum;
         const operationId = op && op.OperationId;
+        T.info("operation " + operationId + ": site user = " + (op && op.UserId) + ", site amount = " + d.Summa + " | expected user = " + webUserId + ", amount = " + sum);
         if (!same) {
-            console.error("[hybrid] MISMATCH", operationId);
             return { success: false, reason: "MISMATCH: operation " + operationId, operationId };
         }
-        console.log("[hybrid] SUCCESS", operationId, (Date.now() - t1) + "ms");
+        T.ok("deposit confirmed by site, operation " + operationId + ", " + (Date.now() - t1) + "ms");
         return { success: true, operationId };
     }
     if (d && d.Success === false) return { success: false, reason: "REFUSED: " + (d.Message || d.MessageId) };
@@ -1644,7 +1725,7 @@ app.get("/hybrid-check/:userId", async (req, res) => {
     if (!/^(::1|(::ffff:)?127\.0\.0\.1)$/.test(ip) || req.headers["x-forwarded-for"]) return res.sendStatus(404);
     try {
         const t = Date.now();
-        const u = await addToQueue(() => hybridGetUser(req.params.userId));
+        const u = await addToQueue(() => { T = newTrace("CHECK"); return hybridGetUser(req.params.userId); });
         res.json({ success: true, id: u.id, name: u.name, ms: Date.now() - t });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -1961,6 +2042,9 @@ app.post("/deposit", async (req, res) => {
     // 1. Define your hardcoded secret token here
     const HARDCODED_AUTH_TOKEN = "your-secure-static-token-here";
 
+    const trace = newTrace("DEPOSIT");
+    trace.step("Request received, check auth token");
+
     try {
         // 2. Extract token from standard "Authorization: Bearer <token>" format, or fall back to raw string
         const authHeader = req.headers.authorization;
@@ -1972,6 +2056,7 @@ app.post("/deposit", async (req, res) => {
 
         // 3. Authorization Guard Check
         if (!incomingToken || incomingToken !== HARDCODED_AUTH_TOKEN) {
+            trace.stop("Unauthorized: " + (incomingToken ? "token is wrong" : "no Authorization header"));
             return res.status(401).json({
                 success: false,
                 error: "Unauthorized"
@@ -1979,34 +2064,51 @@ app.post("/deposit", async (req, res) => {
         }
 
         // --- Authorized! Proceed with regular logic ---
+        trace.ok("token is correct");
+        trace.step("Wait in queue (busy = " + processing + ", waiting before this = " + queue.length + ")");
         const result = await addToQueue(async () => {
+            T = trace;
+            trace.ok("queue turn reached");
+
+            trace.step("Check request body");
             let transactionId = null;
             const { webUserId, amount } = req.body;
 
             if (!webUserId || !amount) {
+                trace.stop("Missing field: webUserId and amount are required");
                 return {
                     success: false,
                     error: "webUserId and amount are required"
                 };
             }
 
+            trace.ok("webUserId = " + webUserId + ", amount = " + amount);
+
+            trace.step("Check main_switch and sub_switch");
             const setting = await client.query(`
                 SELECT main_switch, sub_switch
                 FROM automation_settings
                 WHERE id = 1
             `);
 
+            const sw = setting.rows[0];
+            trace.info(sw ? "main_switch = " + sw.main_switch + " (need 10), sub_switch = " + sw.sub_switch + " (need 20)" : "no row in automation_settings");
+
             if (
                 setting.rows.length === 0 ||
                 setting.rows[0].main_switch !== 10 ||
                 setting.rows[0].sub_switch !== 20
             ) {
+                trace.stop("Switch is OFF, automation not allowed");
                 return {
                     success: false,
                     code: 0
                 };
             }
 
+            trace.ok("switches are ON");
+
+            trace.step("Save transaction as PENDING");
             const trx = await client.query(`
                 INSERT INTO transactions
                 (
@@ -2033,6 +2135,7 @@ app.post("/deposit", async (req, res) => {
             ]);
 
             transactionId = trx.rows[0].id;
+            trace.ok("saved, transaction id = " + transactionId);
             try {
                 const startTime = Date.now();
 
@@ -2041,6 +2144,7 @@ app.post("/deposit", async (req, res) => {
                 const duration = Date.now() - startTime;
 
                 if (!depositResult.success) {
+                    trace.stop(depositResult.reason || "Unknown failure");
 
                     await client.query(`
                         UPDATE transactions
@@ -2059,6 +2163,7 @@ app.post("/deposit", async (req, res) => {
                         transactionId
                     ]);
 
+                    trace.info("transaction " + transactionId + " saved as FAILED");
                     return {
                         success: false,
                         reason: depositResult.reason
@@ -2066,6 +2171,7 @@ app.post("/deposit", async (req, res) => {
 
                 }
 
+                trace.step("Mark transaction " + transactionId + " as SUCCESS");
                 await client.query(`
                     UPDATE transactions
                     SET
@@ -2081,11 +2187,13 @@ app.post("/deposit", async (req, res) => {
                     transactionId
                 ]);
 
+                trace.done("DEPOSIT SUCCESS, transaction " + transactionId + ", " + duration + "ms");
                 return {
                     success: true
                 };
 
             } catch (err) {
+                trace.stop(err);
                 await client.query(`
                     UPDATE transactions
                     SET
@@ -2099,6 +2207,7 @@ app.post("/deposit", async (req, res) => {
                     transactionId
                 ]);
 
+                trace.info("transaction " + transactionId + " saved as FAILED");
                 throw err;
             }
             // try {
@@ -2150,6 +2259,7 @@ app.post("/deposit", async (req, res) => {
         res.json(result);
 
     } catch (err) {
+        trace.stop(err);
         console.error(err);
 
         res.status(500).json({
@@ -2168,6 +2278,7 @@ app.get("/hybrid-compare/:userId", async (req, res) => {
     if (!/^(::1|(::ffff:)?127\.0\.0\.1)$/.test(ip) || req.headers["x-forwarded-for"]) return res.sendStatus(404);
     try {
         const out = await addToQueue(async () => {
+            T = newTrace("COMPARE");
             await hybridGetUser(req.params.userId);
             const page = await getPageSafe();
             const lines = [];
@@ -2214,8 +2325,10 @@ function hybridPick(obj, test, depth = 0) {
 async function hybridFindPayout(page, code) {
     const url = HYBRID_API + "api/WebMobileCash/Deposit/FindPayoutByCode?Code=" + encodeURIComponent(code);
     let reloaded = false, authTries = 0, netTries = 0;
+    T.info("login header in memory = " + !!hybridHeaders.get(page));
     if (!hybridHeaders.get(page)) { await hybridRefresh(page); reloaded = true; }
 
+    T.step("Find withdraw code on site (FindPayoutByCode)");
     for (;;) {
         let res, json = null;
         try {
@@ -2223,14 +2336,16 @@ async function hybridFindPayout(page, code) {
             json = res.json;
         } catch (err) {
             const m = err.message.split("\n")[0];
-            console.log("[hybrid] FindPayout try " + (++netTries) + ": " + m);
+            T.info("FindPayout try " + (++netTries) + " of 3 failed: " + m);
             if (netTries >= 3) throw new Error("NOT_SENT: site uttor dey ni - " + m);
             continue;
         }
         if (res.code === 401 || res.code === 403) {
-            if (authTries++ < (reloaded ? 8 : 2)) { await hybridSleep(1000); continue; }
-            if (!reloaded) { await hybridRefresh(page); reloaded = true; authTries = 0; continue; }
-            if (await isShowingLoginForm().catch(() => false)) meState = "LOGIN";
+            if (authTries++ < (reloaded ? 8 : 2)) { T.info("HTTP " + res.code + " = not logged in yet, retry " + authTries); await hybridSleep(1000); continue; }
+            if (!reloaded) { T.info("still HTTP " + res.code + ", reloading page once"); await hybridRefresh(page); T.step("Find withdraw code again after reload"); reloaded = true; authTries = 0; continue; }
+            const formShown = await isShowingLoginForm().catch(() => false);
+            T.info("login form is showing = " + formShown);
+            if (formShown) meState = "LOGIN";
             throw new Error("NOT_SENT: login shesh, abar login korun (HTTP " + res.code + ")");
         }
         if (!json) throw new Error("NOT_SENT: site bhul uttor diyeche (HTTP " + res.code + ")");
@@ -2242,6 +2357,7 @@ async function withdraw(withdrawCode) {
     const code = String(withdrawCode).trim();
 
     // Ei code er ager fol ojana thakle abar pathabe na
+    T.step("Safety check: old UNKNOWN / MISMATCH / PENDING for this code in last 24h");
     const risk = await client.query(`
         SELECT
           COUNT(*) FILTER (WHERE failure_reason LIKE 'UNKNOWN%' OR failure_reason LIKE 'MISMATCH%')::int AS unknown,
@@ -2250,28 +2366,39 @@ async function withdraw(withdrawCode) {
         WHERE type = 'withdraw' AND TRIM(withdraw_code) = $1
           AND created_at > NOW() - INTERVAL '24 hours'
     `, [code]);
+    T.info("unknown/mismatch = " + risk.rows[0].unknown + ", pending = " + risk.rows[0].pending + " (1 pending is this withdraw itself)");
     if (risk.rows[0].unknown > 0 || risk.rows[0].pending > 1) {
         throw new Error("NOT_SENT: ei withdraw code er ager fol ojana, history check korun");
     }
 
-    console.log("[hybrid] WITHDRAW START", code);
+    T.ok("safe to continue, code = " + code);
+
+    T.step("Get browser page");
     const page = await getPageSafe();
+    T.ok("page ready, url = " + page.url().split("?")[0]);
     hybridWatch(page);
 
     const found = await hybridFindPayout(page, code);
     if (found.Success !== true) throw new Error("NOT_SENT: " + (found.Message || "code pawa jay ni"));
+    T.ok("withdraw code found");
+
+    T.step("Get user ID and userToken for this code");
 
     const userId = hybridPick(found, (k, v) => /^userid$/i.test(k) && Number(v) > 0)
         || hybridPick(found.User, (k, v) => /^id$/i.test(k) && Number(v) > 0);
     const isText = v => typeof v === "string" && v.length > 10;
     let userToken = hybridPick(found, (k, v) => /^(user)?token$/i.test(k) && isText(v));
+    T.info("userId = " + (userId || "not in answer") + ", userToken in answer = " + (userToken ? "yes" : "no"));
     if (!userToken && userId) userToken = (await hybridGetUser(userId)).token;
     if (!userToken) {
         // Shudhu field er nam log hoy, man na
-        console.log("[hybrid] FindPayout fields:", Object.keys(found).join(", "));
+        T.info("FindPayout answer has these fields: " + Object.keys(found).join(", "));
         throw new Error("NOT_SENT: userToken pawa jay ni");
     }
 
+    T.ok("userToken ready");
+
+    T.step("SEND MONEY: Deposit/Payout, code " + code);
     const t1 = Date.now();
     let r;
     try {
@@ -2281,34 +2408,43 @@ async function withdraw(withdrawCode) {
             throw new Error("NOT_SENT: site e connect hoyni");
         }
         // Fol ojana: code ta site e ekhono ache kina dekhe rakha
+        T.hold();
+        T.info("no answer after sending. Waiting 3s, then checking if the code still exists");
         await hybridSleep(3000);
         const again = await hybridFindPayout(page, code).catch(() => null);
         const hint = !again ? "site uttor dicche na"
             : again.Success === true ? "code ekhono site e ache, sombhoboto hoyni"
             : "code ar site e nei, sombhoboto hoye geche";
-        console.error("[hybrid] WITHDRAW UNKNOWN", code, hint);
+        T.info("check result: " + hint);
         throw new Error("UNKNOWN: " + hint);
     }
 
+    T.step("Read the site's payout answer");
     const d = r.json, op = d && d.Operation;
     if (r.code === 401) throw new Error("NOT_SENT: login shesh (HTTP 401)");
     if (d && d.Success === false) throw new Error("REFUSED: " + (d.Message || d.MessageId));
     if (!d || d.Success !== true || !op) throw new Error("UNKNOWN: HTTP " + r.code);
 
+    T.ok("payout accepted: operation " + op.OperationId + ", user " + op.UserId + ", amount " + op.Sum);
+
+    T.step("Save real amount, user and operation ID to database");
     // Asol amount, user ar operation number history te rakha. Eta fail korleo withdraw SUCCESS-i.
     await client.query(`
         UPDATE transactions SET amount = $2, web_user_id = $3, reference_id = $4
         WHERE id = (SELECT MAX(id) FROM transactions
                     WHERE type = 'withdraw' AND TRIM(withdraw_code) = $1 AND status = 'PENDING')
     `, [code, op.Sum, op.UserId, String(op.OperationId)])
-        .catch(err => console.error("[hybrid] withdraw details save hoyni:", err.message));
+        .then(q => T.ok("details saved, rows = " + q.rowCount))
+        .catch(err => T.info("details NOT saved (withdraw itself is fine): " + err.message));
+
+    T.step("Compare payout user with expected user");
 
     if (userId && String(op.UserId) !== String(userId)) {
-        console.error("[hybrid] WITHDRAW MISMATCH", op.OperationId);
+        T.info("site user = " + op.UserId + ", expected user = " + userId);
         throw new Error("MISMATCH: operation " + op.OperationId);
     }
 
-    console.log("[hybrid] WITHDRAW SUCCESS", op.OperationId, "amount", op.Sum, (Date.now() - t1) + "ms");
+    T.ok("withdraw confirmed, " + (Date.now() - t1) + "ms");
     return { success: true, amount: op.Sum, operationId: op.OperationId };
 }
 
@@ -2683,6 +2819,9 @@ app.post("/withdraw", async (req, res) => {
     // 1. Define your hardcoded secret token here (matches your deposit route)
     const HARDCODED_AUTH_TOKEN = "your-secure-static-token-here";
 
+    const trace = newTrace("WITHDRAW");
+    trace.step("Request received, check auth token");
+
     try {
   
 
@@ -2713,6 +2852,7 @@ app.post("/withdraw", async (req, res) => {
 
         // 3. Authorization Guard Check
         if (!incomingToken || incomingToken !== HARDCODED_AUTH_TOKEN) {
+            trace.stop("Unauthorized: " + (incomingToken ? "token is wrong" : "no Authorization header"));
             return res.status(401).json({
                 success: false,
                 error: "Unauthorized"
@@ -2720,34 +2860,51 @@ app.post("/withdraw", async (req, res) => {
         }
 
         // --- Authorized! Proceed with regular logic ---
+        trace.ok("token is correct");
+        trace.step("Wait in queue (busy = " + processing + ", waiting before this = " + queue.length + ")");
         const result = await addToQueue(async () => {
+            T = trace;
+            trace.ok("queue turn reached");
+
+            trace.step("Check request body");
             let transactionId = null;
             const { withdrawCode } = req.body;
 
             if (!withdrawCode) {
+                trace.stop("Missing field: withdrawCode is required");
                 return {
                     success: false,
                     error: "withdrawCode is required"
                 };
             }
 
+            trace.ok("withdrawCode = " + withdrawCode);
+
+            trace.step("Check main_switch and sub_switch");
             const setting = await client.query(`
                 SELECT main_switch, sub_switch
                 FROM automation_settings
                 WHERE id = 1
             `);
 
+            const sw = setting.rows[0];
+            trace.info(sw ? "main_switch = " + sw.main_switch + " (need 10), sub_switch = " + sw.sub_switch + " (need 20)" : "no row in automation_settings");
+
             if (
                 setting.rows.length === 0 ||
                 setting.rows[0].main_switch !== 10 ||
                 setting.rows[0].sub_switch !== 20
             ) {
+                trace.stop("Switch is OFF, automation not allowed");
                 return {
                     success: false,
                     code: 0
                 };
             }
 
+            trace.ok("switches are ON");
+
+            trace.step("Save transaction as PENDING");
             const trx = await client.query(`
                 INSERT INTO transactions
                 (
@@ -2771,6 +2928,7 @@ app.post("/withdraw", async (req, res) => {
             ]);
 
             transactionId = trx.rows[0].id;
+            trace.ok("saved, transaction id = " + transactionId);
 
             try {
                 const startTime = Date.now();
@@ -2778,6 +2936,8 @@ app.post("/withdraw", async (req, res) => {
                 await withdraw(withdrawCode);
 
                 const duration = Date.now() - startTime;
+
+                trace.step("Mark transaction " + transactionId + " as SUCCESS");
 
                 await client.query(`
                     UPDATE transactions
@@ -2796,11 +2956,13 @@ app.post("/withdraw", async (req, res) => {
                     transactionId
                 ]);
 
+                trace.done("WITHDRAW SUCCESS, transaction " + transactionId + ", " + duration + "ms");
                 return {
                     success: true
                 };
 
             } catch (err) {
+                trace.stop(err);
                 await client.query(`
                     UPDATE transactions
                     SET
@@ -2814,6 +2976,7 @@ app.post("/withdraw", async (req, res) => {
                     transactionId
                 ]);
 
+                trace.info("transaction " + transactionId + " saved as FAILED");
                 throw err;
             }
         });
@@ -2821,6 +2984,7 @@ app.post("/withdraw", async (req, res) => {
         res.json(result);
 
     } catch (err) {
+        trace.stop(err);
         console.error(err);
 
         res.status(500).json({
