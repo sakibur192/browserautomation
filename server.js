@@ -2342,7 +2342,9 @@ async function withdraw(withdrawCode) {
 
     const found = await hybridFindPayout(page, code);
     if (found.Success !== true) throw new Error("NOT_SENT: " + (found.Message || "code pawa jay ni"));
-    T.ok("withdraw code found");
+    // Code er asol amount (FindPayoutByCode -> "Sum"). Eta-i player ke deya hobe.
+    const codeSum = Number(hybridPick(found, (k, v) => /^sum(ma)?$/i.test(k) && Number(v) > 0));
+    T.ok("withdraw code found, amount on code = " + (codeSum || "not in answer"));
 
     T.step("Get user ID and userToken for this code");
 
@@ -2406,8 +2408,20 @@ async function withdraw(withdrawCode) {
         throw new Error("MISMATCH: operation " + op.OperationId);
     }
 
-    T.ok("withdraw confirmed, " + (Date.now() - t1) + "ms");
-    return { success: true, amount: op.Sum, operationId: op.OperationId };
+    // Payout er amount ar code er amount milano (duita-i site theke ashe)
+    const paidSum = Number(op.Sum);
+    if (codeSum && paidSum && Math.abs(codeSum - paidSum) > 0.009) {
+        T.info("code amount = " + codeSum + ", payout amount = " + paidSum);
+        throw new Error("MISMATCH: amount, operation " + op.OperationId);
+    }
+
+    T.ok("withdraw confirmed, amount " + (paidSum || codeSum) + ", " + (Date.now() - t1) + "ms");
+    return {
+        success: true,
+        amount: paidSum || codeSum || null,   // asol taka, site theke
+        operationId: op.OperationId,
+        userId: op.UserId
+    };
 }
 
 
@@ -2895,7 +2909,7 @@ app.post("/withdraw", async (req, res) => {
             try {
                 const startTime = Date.now();
 
-                await withdraw(withdrawCode);
+                const wr = await withdraw(withdrawCode);
 
                 const duration = Date.now() - startTime;
 
@@ -2912,15 +2926,17 @@ app.post("/withdraw", async (req, res) => {
                 `,
                 [
                     duration,
-                    JSON.stringify({
-                        success: true
-                    }),
+                    JSON.stringify(wr),
                     transactionId
                 ]);
 
-                trace.done("WITHDRAW SUCCESS, transaction " + transactionId + ", " + duration + "ms");
+                trace.done("WITHDRAW SUCCESS, transaction " + transactionId + ", amount " + wr.amount + ", " + duration + "ms");
+                // amount = site er asol withdraw amount. Backend eta player er lekha amount er sathe milay.
                 return {
-                    success: true
+                    success: true,
+                    amount: wr.amount,
+                    operationId: wr.operationId,
+                    userId: wr.userId
                 };
 
             } catch (err) {
